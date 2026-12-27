@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Reproduces results/. Needs network once (bench/prepare.sh), Postgres for
-# the SQL store (DSN below), and `pip install mcp` for the conformance check.
+# the SQL store (DSN below), and `pip install mcp==2.3.0 matplotlib`.
 # About 15 minutes on 2 vCPUs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -17,7 +17,8 @@ GLOVE=${GLOVE:-${HOME}/data/glove/glove100.gz}   # gensim-data release glove-wik
 ./bin/ccbench pgvector -catalog data/catalog.json -glove "$GLOVE" -dsn "$DSN" -out results/pgvector.json 2> results/pgvector.log
 ./bin/ccbench skills   -catalog data/catalog.json -out results/skills.json 2> results/skills.log
 ./bin/ccbench cache    -catalog data/catalog.json -out results/cache.json 2> results/cache.log
+./bin/ccbench promptcache -catalog data/catalog.json -out results/promptcache.json 2> results/promptcache.log
 ./bin/ccbench latency  -catalog data/catalog.json -out results/latency.json 2> results/latency.log
 ./bin/memrevise -out results/memrevise.json -data data/memrevise -dsn "$DSN" -glove "$GLOVE" 2> results/memrevise.log
-python3 bench/conformance.py data/catalog.json > results/conformance.json || true
+python3 bench/conformance.py data/catalog.json > results/conformance.json
 python3 bench/plot.py results

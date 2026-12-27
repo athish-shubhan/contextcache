@@ -3,6 +3,7 @@
 //	ccbench prepare  -bfcl data/bfcl -out data/catalog.json
 //	ccbench overload -catalog data/catalog.json -out results/overload.json
 //	ccbench cache    -catalog data/catalog.json -out results/cache.json
+//	ccbench promptcache -catalog data/catalog.json -out results/promptcache.json
 //	ccbench latency  -out results/latency.json
 package main
 
@@ -14,7 +15,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: ccbench prepare|overload|cache|latency|skills|pgvector [flags]")
+		fmt.Fprintln(os.Stderr, "usage: ccbench prepare|overload|cache|promptcache|latency|skills|pgvector [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -25,6 +26,8 @@ func main() {
 		err = overload(os.Args[2:])
 	case "cache":
 		err = cacheBench(os.Args[2:])
+	case "promptcache":
+		err = promptCacheBench(os.Args[2:])
 	case "latency":
 		err = latency(os.Args[2:])
 	case "skills":

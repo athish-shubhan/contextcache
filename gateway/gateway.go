@@ -1,10 +1,14 @@
-// Package gateway is an MCP gateway that aggregates many MCP servers and
-// treats the agent's tool context as a cache. In "all" mode it exposes every
-// upstream tool (the baseline that floods the context). In "meta" mode it
-// exposes three tools (search_tools, load_tool, call_tool) plus whatever this
-// session has loaded; a token-budgeted W-TinyLFU cache decides which loaded
-// tools stay listed, and tools/list_changed tells the client when that set
-// changes. Every tool call is traced.
+// Package gateway is an MCP gateway that aggregates many MCP servers. In
+// "all" mode it lists every upstream tool. In "meta" mode it lists three tools
+// (search_tools, load_tool, call_tool), and Config.Listing decides whether
+// tools the session has loaded are listed too:
+//
+//	fixed   never: the list is the same for every request
+//	append  in load order; nothing leaves until the token budget is full
+//	evict   sorted by name, kept by a W-TinyLFU cache (the first version)
+//
+// Tool definitions come first in a prompt, so every change to the list makes
+// the provider's prompt cache start again. `ccbench promptcache` prices that.
 package gateway
 
 import (
@@ -12,11 +16,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"contextcache/admit"
 	"contextcache/mcp"
@@ -31,10 +39,12 @@ type Upstream struct {
 
 type Config struct {
 	Mode     string              // all | meta
+	Listing  string              // fixed | append | evict (meta mode; empty = DefaultListing)
 	Budget   int                 // tokens of loaded tools kept per session (meta)
+	Window   float64             // evict: the recency window's share of the budget (0 = admit.WindowShare)
 	TopK     int                 // default search_tools results
 	Tenants  map[string][]string // tenant -> allowed upstreams; nil = everyone sees everything
-	Trace    io.Writer           // JSON lines, one per tool call (nil = off)
+	Trace    io.Writer           // JSON lines, one per upstream call or refused tool (nil = off)
 	Count    func(string) int    // token counter
 	PageSize int
 	// CallTimeout bounds each upstream tools/call; 0 means no limit beyond
@@ -43,6 +53,12 @@ type Config struct {
 	CallTimeout time.Duration
 }
 
+// DefaultListing is the cheapest policy in results/promptcache.json.
+const DefaultListing = "fixed"
+
+// maxK bounds one search_tools reply; an agent that wants more should ask better.
+const maxK = 50
+
 type entry struct {
 	up     *Upstream
 	tool   mcp.Tool
@@ -50,12 +66,32 @@ type entry struct {
 	tokens int
 }
 
-type Gateway struct {
-	cfg     Config
+// index is one immutable view of the catalog. A refresh builds a new one.
+type index struct {
 	entries map[string]*entry
 	names   []string
-	ranker  retrieve.Ranker
-	tmu     sync.Mutex
+	views   map[string]*view // per tenant; "" when there are no tenants
+}
+
+// view is what one tenant may see. Ranking inside it, not in the whole
+// catalog, is what makes a small tenant's own tools findable, and keeps other
+// tenants' tools from influencing the order.
+type view struct {
+	names  []string
+	ranker retrieve.Ranker
+}
+
+type Gateway struct {
+	cfg Config
+	idx atomic.Pointer[index]
+	umu sync.Mutex // guards ups, given and rebuilding
+	ups []*Upstream
+	// given remembers which tool each name was given to. A name is never handed
+	// to a different tool, so a session cannot call one tool and run another.
+	given map[string]string
+	tmu   sync.Mutex
+	smu   sync.Mutex
+	open  map[*mcp.Session]bool
 }
 
 type session struct {
@@ -72,26 +108,147 @@ func New(cfg Config, ups []*Upstream) *Gateway {
 	if cfg.PageSize == 0 {
 		cfg.PageSize = 100
 	}
+	if cfg.Listing == "" {
+		cfg.Listing = DefaultListing
+	}
+	if cfg.Window == 0 {
+		cfg.Window = admit.WindowShare
+	}
 	if cfg.Count == nil {
 		cfg.Count = func(s string) int { return (len(s) + 3) / 4 }
 	}
-	g := &Gateway{cfg: cfg, entries: map[string]*entry{}}
-	var docs []retrieve.Doc
+	g := &Gateway{cfg: cfg, ups: ups, open: map[*mcp.Session]bool{}, given: map[string]string{}}
+	g.idx.Store(g.build())
 	for _, u := range ups {
+		if u.Client != nil {
+			// One refresh runs at a time, and one more can wait: it will see
+			// everything that changed before it starts.
+			wake := make(chan struct{}, 1)
+			var running atomic.Bool
+			u.Client.OnNotification(func(m mcp.Message) {
+				if m.Method != "notifications/tools/list_changed" {
+					return
+				}
+				select {
+				case wake <- struct{}{}:
+				default:
+				}
+				if running.CompareAndSwap(false, true) {
+					go g.refreshes(u, wake, &running)
+				}
+			})
+		}
+	}
+	return g
+}
+
+func (g *Gateway) refreshes(u *Upstream, wake chan struct{}, running *atomic.Bool) {
+	for {
+		select {
+		case <-wake:
+			g.refresh(u)
+			continue
+		default:
+		}
+		running.Store(false)
+		// a notification may have arrived between the check and the store
+		if len(wake) == 0 || !running.CompareAndSwap(false, true) {
+			return
+		}
+	}
+}
+
+// refresh re-reads one upstream's tools after it said they changed.
+func (g *Gateway) refresh(u *Upstream) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	tools, err := u.Client.ListTools(ctx) // not under the lock: other upstreams need not wait for this one
+	if err != nil {
+		return // keep the last good list; calls to a dead upstream fail with its error
+	}
+	g.umu.Lock()
+	u.Tools = tools
+	g.idx.Store(g.build())
+	g.umu.Unlock()
+	if g.listNeverChanges() {
+		return
+	}
+	g.smu.Lock()
+	defer g.smu.Unlock()
+	for s := range g.open {
+		if s.Notify != nil {
+			s.Notify("notifications/tools/list_changed", struct{}{})
+		}
+	}
+}
+
+func (g *Gateway) build() *index {
+	ix := &index{entries: map[string]*entry{}, views: map[string]*view{}}
+	texts := map[string]string{}
+	for _, u := range g.ups {
 		for _, t := range u.Tools {
-			name := u.Name + sep + t.Name
+			name := g.apiName(u.Name, t.Name)
+			if ix.entries[name] != nil {
+				continue // the upstream listed one tool twice
+			}
 			et := t
 			et.Name = name
 			b, _ := json.Marshal(et)
-			e := &entry{up: u, tool: et, orig: t.Name, tokens: cfg.Count(string(b))}
-			g.entries[name] = e
-			g.names = append(g.names, name)
-			docs = append(docs, retrieve.Doc{ID: name, Text: t.Name + " " + t.Description + " " + paramText(t.InputSchema)})
+			ix.entries[name] = &entry{up: u, tool: et, orig: t.Name, tokens: g.cfg.Count(string(b))}
+			ix.names = append(ix.names, name)
+			texts[name] = t.Name + " " + t.Description + " " + paramText(t.InputSchema)
 		}
 	}
-	sort.Strings(g.names)
-	g.ranker = retrieve.Hybrid(docs)
-	return g
+	sort.Strings(ix.names)
+	tenants := map[string]map[string]bool{"": nil}
+	for tenant, ups := range g.cfg.Tenants {
+		tenants[tenant] = map[string]bool{}
+		for _, u := range ups {
+			tenants[tenant][u] = true
+		}
+	}
+	for tenant, may := range tenants {
+		if tenant == "" && g.cfg.Tenants != nil && may == nil {
+			continue // with tenants configured, no tenant means no tools
+		}
+		v := &view{}
+		var docs []retrieve.Doc
+		for _, n := range ix.names {
+			if may == nil || may[ix.entries[n].up.Name] {
+				v.names = append(v.names, n)
+				docs = append(docs, retrieve.Doc{ID: n, Text: texts[n]})
+			}
+		}
+		v.ranker = retrieve.Hybrid(docs)
+		ix.views[tenant] = v
+	}
+	return ix
+}
+
+func (ix *index) view(tenant string) *view {
+	if v := ix.views[tenant]; v != nil {
+		return v
+	}
+	return &view{ranker: retrieve.Hybrid(nil)}
+}
+
+var notAPI = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
+
+// apiName makes a name model APIs accept (^[a-zA-Z0-9_-]{1,128}$). MCP allows
+// dots, and 660 of the 1,520 catalog tools have one. Two tools that end up
+// with the same name get a number, and both keep their names if one goes away.
+func (g *Gateway) apiName(upstream, tool string) string {
+	owner := upstream + "\x00" + tool
+	name := notAPI.ReplaceAllString(upstream+sep+tool, "_")
+	if len(name) > 120 {
+		name = name[:120]
+	}
+	out := name
+	for i := 2; g.given[out] != "" && g.given[out] != owner; i++ {
+		out = name + "_" + strconv.Itoa(i)
+	}
+	g.given[out] = owner
+	return out
 }
 
 func paramText(schema json.RawMessage) string {
@@ -115,50 +272,86 @@ func paramText(schema json.RawMessage) string {
 	return b.String()
 }
 
-func (g *Gateway) allowed(tenant string, e *entry) bool {
-	if g.cfg.Tenants == nil || e == nil {
-		return e != nil
+// find returns a tool the tenant may use, or nil.
+func (g *Gateway) find(tenant, name string) *entry {
+	e := g.idx.Load().entries[name]
+	if e == nil || g.cfg.Tenants == nil || slices.Contains(g.cfg.Tenants[tenant], e.up.Name) {
+		return e
 	}
-	for _, u := range g.cfg.Tenants[tenant] {
-		if u == e.up.Name {
-			return true
-		}
-	}
-	return false
+	return nil
 }
 
 var metaTools = []mcp.Tool{
 	{Name: "search_tools", Description: "Search the tool catalog. Returns tool names with one-line descriptions; load a tool before calling it.",
-		InputSchema: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","description":"what you need to do"},"k":{"type":"integer","description":"number of results (default 5)"}},"required":["query"]}`)},
-	{Name: "load_tool", Description: "Load a tool's full schema into this session. Returns the schema; frequently used tools stay listed.",
+		InputSchema: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","description":"what you need to do"},"k":{"type":"integer","description":"number of results (default 5, at most 50)"}},"required":["query"]}`)},
+	{Name: "load_tool", Description: "Return a tool's full schema, so you can call it with call_tool.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}`)},
 	{Name: "call_tool", Description: "Call any catalog tool by name with its arguments.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"name":{"type":"string"},"arguments":{"type":"object"}},"required":["name"]}`)},
 }
 
-func (g *Gateway) sess(s *mcp.Session) *session {
-	if st, ok := s.State.(*session); ok {
-		return st
+func (g *Gateway) newCache() admit.Cache {
+	switch g.cfg.Listing {
+	case "append":
+		return admit.NewAppend(g.cfg.Budget)
+	case "evict":
+		// the sketch is sized by what a session can hold, not by the catalog:
+		// every session has its own
+		return admit.NewTinyLFUWindow(max(g.cfg.Budget, 1), min(len(g.idx.Load().entries), max(g.cfg.Budget/20, 64))+1, g.cfg.Window, 1)
 	}
-	st := &session{cache: admit.NewTinyLFU(max(g.cfg.Budget, 1), len(g.entries)+1)}
-	s.State = st
-	return st
+	return nil
+}
+
+func (g *Gateway) register(s *mcp.Session) {
+	s.State = &session{}
+	g.smu.Lock()
+	g.open[s] = true
+	g.smu.Unlock()
+}
+
+// use records that a tool was loaded or called, and tells the client if that
+// changed what tools/list returns. It is the only place the set can change.
+func (g *Gateway) use(s *mcp.Session, e *entry, load bool) (listed bool) {
+	st, ok := s.State.(*session)
+	if !ok || g.cfg.Mode != "meta" || g.listNeverChanges() {
+		return false
+	}
+	st.mu.Lock()
+	if st.cache == nil {
+		st.cache = g.newCache()
+	}
+	name := e.tool.Name
+	before := st.cache.Items()
+	if load || g.cfg.Listing == "evict" || st.cache.Contains(name) {
+		st.cache.Access(name, e.tokens)
+	}
+	listed = st.cache.Contains(name)
+	changed := !sameSet(before, st.cache.Items())
+	st.mu.Unlock()
+	if changed && s.Notify != nil {
+		s.Notify("notifications/tools/list_changed", struct{}{})
+	}
+	return listed
 }
 
 func bad(msg string) *mcp.Error { return &mcp.Error{Code: mcp.InvalidParams, Message: msg} }
 
-func (g *Gateway) Closed(*mcp.Session) {}
+func (g *Gateway) Closed(s *mcp.Session) {
+	g.smu.Lock()
+	delete(g.open, s)
+	g.smu.Unlock()
+}
 
 func (g *Gateway) Handle(ctx context.Context, s *mcp.Session, method string, params json.RawMessage) (any, *mcp.Error) {
 	switch method {
 	case "initialize":
 		var p mcp.InitializeParams
 		_ = json.Unmarshal(params, &p) // a missing version negotiates the newest
-		g.sess(s)
+		g.register(s)
 		return mcp.InitializeResult{ProtocolVersion: mcp.Negotiate(p.ProtocolVersion),
-			Capabilities: map[string]any{"tools": map[string]any{"listChanged": true}},
-			ServerInfo:   mcp.Implementation{Name: "contextcache-gateway", Version: "0.1"},
-			Instructions: g.instructions()}, nil
+			Capabilities: map[string]any{"tools": map[string]any{"listChanged": s.Notify != nil && !g.listNeverChanges()}},
+			ServerInfo:   mcp.Implementation{Name: "contextcache-gateway", Version: "0.2"},
+			Instructions: g.instructions(s.Tenant)}, nil
 	case "ping":
 		return struct{}{}, nil
 	case "tools/list":
@@ -179,9 +372,13 @@ func (g *Gateway) Handle(ctx context.Context, s *mcp.Session, method string, par
 	return nil, &mcp.Error{Code: mcp.MethodNotFound, Message: "method not found: " + method}
 }
 
-func (g *Gateway) instructions() string {
+// listNeverChanges: the three meta-tools are the whole list, whatever the
+// session loads and whatever the upstreams change.
+func (g *Gateway) listNeverChanges() bool { return g.cfg.Mode == "meta" && g.cfg.Listing == "fixed" }
+
+func (g *Gateway) instructions(tenant string) string {
 	if g.cfg.Mode == "meta" {
-		return fmt.Sprintf("This gateway fronts %d tools. Use search_tools to find one, load_tool to see its schema, then call it.", len(g.entries))
+		return fmt.Sprintf("This gateway fronts %d tools. Use search_tools to find one, load_tool to see its schema, then call_tool.", len(g.idx.Load().view(tenant).names))
 	}
 	return ""
 }
@@ -190,21 +387,26 @@ func (g *Gateway) list(s *mcp.Session, cursor string) (any, *mcp.Error) {
 	var tools []mcp.Tool
 	if g.cfg.Mode == "meta" {
 		tools = append(tools, metaTools...)
-		st := g.sess(s)
-		st.mu.Lock()
-		items := st.cache.Items()
-		st.mu.Unlock()
-		sort.Strings(items)
-		for _, n := range items {
-			if e := g.entries[n]; g.allowed(s.Tenant, e) {
-				tools = append(tools, e.tool)
+		if st, ok := s.State.(*session); ok {
+			st.mu.Lock()
+			var items []string
+			if st.cache != nil {
+				items = st.cache.Items()
+			}
+			st.mu.Unlock()
+			if g.cfg.Listing == "evict" {
+				sort.Strings(items)
+			}
+			for _, n := range items {
+				if e := g.find(s.Tenant, n); e != nil {
+					tools = append(tools, e.tool)
+				}
 			}
 		}
 	} else {
-		for _, n := range g.names {
-			if e := g.entries[n]; g.allowed(s.Tenant, e) {
-				tools = append(tools, e.tool)
-			}
+		ix := g.idx.Load()
+		for _, n := range ix.view(s.Tenant).names {
+			tools = append(tools, ix.entries[n].tool)
 		}
 	}
 	start := 0
@@ -233,6 +435,9 @@ func short(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
 	return s[:n] + "..."
 }
 
@@ -250,21 +455,16 @@ func (g *Gateway) call(ctx context.Context, s *mcp.Session, p mcp.CallToolParams
 				K     int    `json:"k"`
 			}
 			if json.Unmarshal(p.Arguments, &a) != nil || a.Query == "" {
-				return nil, bad("search_tools needs a query")
+				return mcp.TextResult("search_tools needs a query", true), nil
 			}
 			if a.K <= 0 {
 				a.K = g.cfg.TopK
 			}
-			var hits []searchHit
-			for _, h := range g.ranker.Rank(a.Query, 4*a.K) {
-				e := g.entries[h.ID]
-				if !g.allowed(s.Tenant, e) {
-					continue
-				}
+			ix := g.idx.Load()
+			hits := []searchHit{}
+			for _, h := range ix.view(s.Tenant).ranker.Rank(a.Query, min(a.K, maxK)) {
+				e := ix.entries[h.ID]
 				hits = append(hits, searchHit{h.ID, short(e.tool.Description, 160), e.tokens})
-				if len(hits) == a.K {
-					break
-				}
 			}
 			return jsonResult(map[string]any{"results": hits}), nil
 		case "load_tool":
@@ -272,35 +472,46 @@ func (g *Gateway) call(ctx context.Context, s *mcp.Session, p mcp.CallToolParams
 				Name string `json:"name"`
 			}
 			if json.Unmarshal(p.Arguments, &a) != nil || a.Name == "" {
-				return nil, bad("load_tool needs a name")
+				return mcp.TextResult("load_tool needs a name", true), nil
 			}
-			e := g.entries[a.Name]
-			if !g.allowed(s.Tenant, e) {
-				return mcp.TextResult("unknown tool "+a.Name, true), nil
+			e := g.find(s.Tenant, a.Name)
+			if e == nil {
+				return g.refuse(s, a.Name), nil
 			}
-			st := g.sess(s)
-			st.mu.Lock()
-			before := st.cache.Items()
-			st.cache.Access(a.Name, e.tokens)
-			kept := st.cache.Contains(a.Name)
-			changed := !sameSet(before, st.cache.Items())
-			st.mu.Unlock()
-			if changed && s.Notify != nil {
-				s.Notify("notifications/tools/list_changed", struct{}{})
-			}
-			return jsonResult(map[string]any{"tool": e.tool, "listed": kept}), nil
+			return jsonResult(map[string]any{"tool": e.tool, "listed": g.use(s, e, true)}), nil
 		case "call_tool":
 			var a struct {
 				Name      string          `json:"name"`
 				Arguments json.RawMessage `json:"arguments"`
 			}
-			if json.Unmarshal(p.Arguments, &a) != nil {
-				return nil, bad("call_tool needs name and arguments")
+			if json.Unmarshal(p.Arguments, &a) != nil || a.Name == "" {
+				return mcp.TextResult("call_tool needs name and arguments", true), nil
 			}
-			return g.proxy(ctx, s, a.Name, a.Arguments)
+			return g.proxy(ctx, s, mcp.CallToolParams{Name: a.Name, Arguments: a.Arguments, Meta: p.Meta})
 		}
 	}
-	return g.proxy(ctx, s, p.Name, p.Arguments)
+	// MCP 2025-11-25, server/tools, "Error Handling": an unknown tool is a
+	// protocol error, bad input to a tool is a result with isError.
+	if g.find(s.Tenant, p.Name) == nil {
+		g.refuse(s, p.Name)
+		return nil, bad("Unknown tool: " + p.Name)
+	}
+	return g.proxy(ctx, s, p)
+}
+
+// forwardMeta is a client's _meta without progressToken: the gateway does not
+// pass progress back, so it must not ask the upstream for it.
+func forwardMeta(meta json.RawMessage) json.RawMessage {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(meta, &m) != nil {
+		return nil
+	}
+	delete(m, "progressToken")
+	if len(m) == 0 {
+		return nil
+	}
+	b, _ := json.Marshal(m)
+	return b
 }
 
 func sameSet(a, b []string) bool {
@@ -319,10 +530,18 @@ func sameSet(a, b []string) bool {
 	return true
 }
 
-func (g *Gateway) proxy(ctx context.Context, s *mcp.Session, name string, args json.RawMessage) (any, *mcp.Error) {
-	e := g.entries[name]
-	if !g.allowed(s.Tenant, e) {
-		return mcp.TextResult("unknown tool "+name, true), nil
+// refuse answers for a tool that does not exist or belongs to another tenant,
+// and leaves a trace line: that attempt is what an auditor looks for.
+func (g *Gateway) refuse(s *mcp.Session, name string) mcp.CallToolResult {
+	g.trace(s, name, "", 0, false)
+	return mcp.TextResult("unknown tool "+name, true)
+}
+
+func (g *Gateway) proxy(ctx context.Context, s *mcp.Session, p mcp.CallToolParams) (any, *mcp.Error) {
+	name, args := p.Name, p.Arguments
+	e := g.find(s.Tenant, name)
+	if e == nil {
+		return g.refuse(s, name), nil
 	}
 	if len(args) == 0 {
 		args = json.RawMessage(`{}`)
@@ -333,15 +552,14 @@ func (g *Gateway) proxy(ctx context.Context, s *mcp.Session, name string, args j
 		defer cancel()
 	}
 	t := time.Now()
-	res, err := e.up.Client.CallTool(ctx, e.orig, args)
+	res, err := e.up.Client.CallTool(ctx, mcp.CallToolParams{Name: e.orig, Arguments: args, Meta: forwardMeta(p.Meta)})
 	dur := time.Since(t)
-	if g.cfg.Mode == "meta" {
-		st := g.sess(s)
-		st.mu.Lock()
-		st.cache.Access(name, e.tokens) // usage is the frequency signal
-		st.mu.Unlock()
+	g.use(s, e, false)
+	var status struct {
+		IsError bool `json:"isError"`
 	}
-	g.trace(s, name, e.up.Name, dur, err == nil && !res.IsError)
+	ok := err == nil && json.Unmarshal(res, &status) == nil && !status.IsError
+	g.trace(s, name, e.up.Name, dur, ok)
 	if err != nil {
 		return mcp.TextResult("upstream error: "+err.Error(), true), nil
 	}
@@ -359,5 +577,15 @@ func (g *Gateway) trace(s *mcp.Session, tool, up string, d time.Duration, ok boo
 	g.tmu.Unlock()
 }
 
+// NameOf is the name the gateway gives an upstream's tool, or "".
+func (g *Gateway) NameOf(upstream, tool string) string {
+	for n, e := range g.idx.Load().entries {
+		if e.up.Name == upstream && e.orig == tool {
+			return n
+		}
+	}
+	return ""
+}
+
 // ToolCount is the number of aggregated tools.
-func (g *Gateway) ToolCount() int { return len(g.entries) }
+func (g *Gateway) ToolCount() int { return len(g.idx.Load().entries) }

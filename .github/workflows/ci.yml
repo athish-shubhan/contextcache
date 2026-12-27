@@ -23,8 +23,8 @@ jobs:
       # runs the pgvector store and the Postgres bi-temporal memory store tests
       CONTEXTCACHE_TEST_DSN: postgres://postgres:postgres@127.0.0.1:5432/contextcache?sslmode=disable
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: gofmt
@@ -45,15 +45,17 @@ jobs:
             | bin/ccgw -farms 2 -mode meta > out.jsonl
           grep -q '"id":2,"result"' out.jsonl
           grep -q 'weather' out.jsonl
+      - name: the prompt-cache result still holds (exits 1 if the default listing is not the cheapest)
+        run: go run ./cmd/ccbench promptcache -seeds 3 -out /tmp/promptcache.json
 
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - uses: golangci/golangci-lint-action@v8
+      - uses: golangci/golangci-lint-action@v10.0.0
         with:
-          version: v2.5.0
+          version: v2.16.0

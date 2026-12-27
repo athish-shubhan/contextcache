@@ -116,7 +116,15 @@ func call(t *testing.T, g *Gateway, s *mcp.Session, name string, args any) (mcp.
 	if e != nil {
 		return mcp.CallToolResult{}, e
 	}
-	return res.(mcp.CallToolResult), nil
+	b, err := json.Marshal(res) // proxied results are raw JSON
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r mcp.CallToolResult
+	if err := json.Unmarshal(b, &r); err != nil {
+		t.Fatal(err)
+	}
+	return r, nil
 }
 
 func listNames(t *testing.T, g *Gateway, s *mcp.Session, cursor string) ([]string, string, *mcp.Error) {
@@ -136,7 +144,7 @@ func listNames(t *testing.T, g *Gateway, s *mcp.Session, cursor string) ([]strin
 
 func TestMetaModeSearchLoadCall(t *testing.T) {
 	var trace bytes.Buffer
-	g, _ := newTestGateway(t, Config{Mode: "meta", Budget: 10000, Trace: &trace})
+	g, _ := newTestGateway(t, Config{Mode: "meta", Listing: "append", Budget: 10000, Trace: &trace})
 	if g.ToolCount() != 5 {
 		t.Fatalf("tool count %d", g.ToolCount())
 	}
@@ -199,17 +207,25 @@ func TestMetaModeSearchLoadCall(t *testing.T) {
 func TestMetaModeBadArguments(t *testing.T) {
 	g, _ := newTestGateway(t, Config{Mode: "meta", Budget: 10000})
 	s := (&notes{}).session("s", "")
-	if _, e := call(t, g, s, "search_tools", map[string]any{}); e == nil || e.Code != mcp.InvalidParams {
-		t.Fatalf("search without query: %v", e)
-	}
-	if _, e := call(t, g, s, "load_tool", map[string]any{}); e == nil || e.Code != mcp.InvalidParams {
-		t.Fatalf("load without name: %v", e)
-	}
-	if r, e := call(t, g, s, "load_tool", map[string]any{"name": "nope__x"}); e != nil || !r.IsError {
-		t.Fatalf("load of unknown tool should be a tool error: %+v %v", r, e)
-	}
-	if r, e := call(t, g, s, "call_tool", map[string]any{"name": "nope__x"}); e != nil || !r.IsError {
-		t.Fatalf("call of unknown tool should be a tool error: %+v %v", r, e)
+	for _, c := range []struct {
+		tool     string
+		args     any
+		protocol bool // a JSON-RPC error, not a result with isError
+	}{
+		{"nope__x", map[string]any{}, true},
+		{"search_tools", map[string]any{}, false},
+		{"load_tool", map[string]any{}, false},
+		{"call_tool", "not an object", false},
+		{"load_tool", map[string]any{"name": "nope__x"}, false},
+		{"call_tool", map[string]any{"name": "nope__x"}, false},
+	} {
+		r, e := call(t, g, s, c.tool, c.args)
+		if c.protocol && (e == nil || e.Code != mcp.InvalidParams) {
+			t.Errorf("%s %v: want -32602, got %+v %v", c.tool, c.args, r, e)
+		}
+		if !c.protocol && (e != nil || !r.IsError) {
+			t.Errorf("%s %v: want a tool error, got %+v %v", c.tool, c.args, r, e)
+		}
 	}
 	if _, e := g.Handle(context.Background(), s, "resources/list", nil); e == nil || e.Code != mcp.MethodNotFound {
 		t.Fatalf("unknown method: %v", e)
@@ -221,7 +237,7 @@ func TestMetaModeBadArguments(t *testing.T) {
 
 // A tool larger than the whole budget is returned by load_tool but not kept listed.
 func TestBudgetKeepsLargeToolOut(t *testing.T) {
-	g, _ := newTestGateway(t, Config{Mode: "meta", Budget: 5})
+	g, _ := newTestGateway(t, Config{Mode: "meta", Listing: "append", Budget: 5})
 	var n notes
 	s := n.session("s", "")
 	r, _ := call(t, g, s, "load_tool", map[string]any{"name": "finance__get_stock_price"})
@@ -247,7 +263,7 @@ func TestTenantIsolation(t *testing.T) {
 			t.Fatalf("%s of another tenant's tool must fail: %+v %v", name, r, e)
 		}
 	}
-	if r, e := call(t, g, s, "finance__get_stock_price", map[string]any{}); e != nil || !r.IsError {
+	if r, e := call(t, g, s, "finance__get_stock_price", map[string]any{}); e == nil || e.Code != mcp.InvalidParams {
 		t.Fatalf("direct tools/call of another tenant's tool must fail: %+v %v", r, e)
 	}
 	if r, _ := call(t, g, s, "call_tool", map[string]any{"name": "weather__get_air_quality"}); r.IsError {

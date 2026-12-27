@@ -1,176 +1,288 @@
 {
   "all_tools_tokens": 187421,
-  "note": "30000 turns",
   "rows": [
     {
       "budget_tokens": 1000,
       "strategy": "retrieval only",
-      "needed_tool_in_context": 0.9264666666666667,
-      "mean_tool_tokens_in_context": 977.1439666666666,
-      "turns": 30000
+      "needed_tool_in_context": 0.8828733333333333,
+      "needed_tool_in_context_min": 0.7840666666666667,
+      "needed_tool_in_context_max": 0.9366333333333333,
+      "mean_tool_tokens_in_context": 976.4619100000001,
+      "turns": 30000,
+      "seeds": 10
     },
     {
       "budget_tokens": 1000,
       "strategy": "cache only: LRU",
-      "needed_tool_in_context": 0.18026666666666666,
-      "mean_tool_tokens_in_context": 923.278,
-      "turns": 30000
+      "needed_tool_in_context": 0.19361333333333333,
+      "needed_tool_in_context_min": 0.1757,
+      "needed_tool_in_context_max": 0.2083,
+      "mean_tool_tokens_in_context": 929.9409999999999,
+      "turns": 30000,
+      "seeds": 10
     },
     {
       "budget_tokens": 1000,
       "strategy": "cache only: LFU",
-      "needed_tool_in_context": 0.3012666666666667,
-      "mean_tool_tokens_in_context": 926.8714,
-      "turns": 30000
+      "needed_tool_in_context": 0.33099,
+      "needed_tool_in_context_min": 0.30086666666666667,
+      "needed_tool_in_context_max": 0.3461666666666667,
+      "mean_tool_tokens_in_context": 929.4976566666666,
+      "turns": 30000,
+      "seeds": 10
     },
     {
       "budget_tokens": 1000,
-      "strategy": "cache only: W-TinyLFU",
-      "needed_tool_in_context": 0.2978,
-      "mean_tool_tokens_in_context": 977.4603,
-      "turns": 30000
+      "strategy": "cache only: W-TinyLFU, 1% window",
+      "needed_tool_in_context": 0.2963933333333333,
+      "needed_tool_in_context_min": 0.2159,
+      "needed_tool_in_context_max": 0.3559333333333333,
+      "mean_tool_tokens_in_context": 978.5825,
+      "turns": 30000,
+      "seeds": 10
+    },
+    {
+      "budget_tokens": 1000,
+      "strategy": "cache only: W-TinyLFU, 10% window",
+      "needed_tool_in_context": 0.29093,
+      "needed_tool_in_context_min": 0.21156666666666665,
+      "needed_tool_in_context_max": 0.3507,
+      "mean_tool_tokens_in_context": 966.4683799999999,
+      "turns": 30000,
+      "seeds": 10
     },
     {
       "budget_tokens": 1000,
       "strategy": "retrieval + LRU (half each)",
-      "needed_tool_in_context": 0.8570666666666666,
-      "mean_tool_tokens_in_context": 902.8249,
-      "turns": 30000
+      "needed_tool_in_context": 0.8556233333333334,
+      "needed_tool_in_context_min": 0.7692333333333333,
+      "needed_tool_in_context_max": 0.9102333333333333,
+      "mean_tool_tokens_in_context": 911.9082466666666,
+      "turns": 30000,
+      "seeds": 10
     },
     {
       "budget_tokens": 1000,
       "strategy": "retrieval + W-TinyLFU (half each)",
-      "needed_tool_in_context": 0.8924,
-      "mean_tool_tokens_in_context": 966.9073,
-      "turns": 30000
+      "needed_tool_in_context": 0.8772466666666666,
+      "needed_tool_in_context_min": 0.8155,
+      "needed_tool_in_context_max": 0.9138333333333334,
+      "mean_tool_tokens_in_context": 961.60318,
+      "turns": 30000,
+      "seeds": 10
     },
     {
       "budget_tokens": 2000,
       "strategy": "retrieval only",
-      "needed_tool_in_context": 0.9568,
-      "mean_tool_tokens_in_context": 1974.245,
-      "turns": 30000
+      "needed_tool_in_context": 0.9189466666666666,
+      "needed_tool_in_context_min": 0.8512,
+      "needed_tool_in_context_max": 0.9588,
+      "mean_tool_tokens_in_context": 1968.2236666666668,
+      "turns": 30000,
+      "seeds": 10
     },
     {
       "budget_tokens": 2000,
       "strategy": "cache only: LRU",
-      "needed_tool_in_context": 0.29046666666666665,
-      "mean_tool_tokens_in_context": 1924.5312666666666,
-      "turns": 30000
+      "needed_tool_in_context": 0.3030233333333333,
+      "needed_tool_in_context_min": 0.28613333333333335,
+      "needed_tool_in_context_max": 0.31526666666666664,
+      "mean_tool_tokens_in_context": 1928.9235400000002,
+      "turns": 30000,
+      "seeds": 10
     },
     {
       "budget_tokens": 2000,
       "strategy": "cache only: LFU",
-      "needed_tool_in_context": 0.4132,
-      "mean_tool_tokens_in_context": 1931.0070666666666,
-      "turns": 30000
+      "needed_tool_in_context": 0.43542000000000003,
+      "needed_tool_in_context_min": 0.4029,
+      "needed_tool_in_context_max": 0.4499666666666667,
+      "mean_tool_tokens_in_context": 1928.55919,
+      "turns": 30000,
+      "seeds": 10
     },
     {
       "budget_tokens": 2000,
-      "strategy": "cache only: W-TinyLFU",
-      "needed_tool_in_context": 0.3942,
-      "mean_tool_tokens_in_context": 1968.3813333333333,
-      "turns": 30000
+      "strategy": "cache only: W-TinyLFU, 1% window",
+      "needed_tool_in_context": 0.3767299999999999,
+      "needed_tool_in_context_min": 0.2920333333333333,
+      "needed_tool_in_context_max": 0.4316,
+      "mean_tool_tokens_in_context": 1962.6606966666668,
+      "turns": 30000,
+      "seeds": 10
+    },
+    {
+      "budget_tokens": 2000,
+      "strategy": "cache only: W-TinyLFU, 10% window",
+      "needed_tool_in_context": 0.38015999999999994,
+      "needed_tool_in_context_min": 0.29733333333333334,
+      "needed_tool_in_context_max": 0.4286333333333333,
+      "mean_tool_tokens_in_context": 1925.2206133333332,
+      "turns": 30000,
+      "seeds": 10
     },
     {
       "budget_tokens": 2000,
       "strategy": "retrieval + LRU (half each)",
-      "needed_tool_in_context": 0.9292333333333334,
-      "mean_tool_tokens_in_context": 1898.6136333333334,
-      "turns": 30000
+      "needed_tool_in_context": 0.9149566666666666,
+      "needed_tool_in_context_min": 0.8483,
+      "needed_tool_in_context_max": 0.9400333333333334,
+      "mean_tool_tokens_in_context": 1906.08484,
+      "turns": 30000,
+      "seeds": 10
     },
     {
       "budget_tokens": 2000,
       "strategy": "retrieval + W-TinyLFU (half each)",
-      "needed_tool_in_context": 0.9296,
-      "mean_tool_tokens_in_context": 1951.4858,
-      "turns": 30000
+      "needed_tool_in_context": 0.9274633333333332,
+      "needed_tool_in_context_min": 0.8905,
+      "needed_tool_in_context_max": 0.9534,
+      "mean_tool_tokens_in_context": 1942.39521,
+      "turns": 30000,
+      "seeds": 10
     },
     {
       "budget_tokens": 4000,
       "strategy": "retrieval only",
-      "needed_tool_in_context": 0.9669,
-      "mean_tool_tokens_in_context": 3964.5586,
-      "turns": 30000
+      "needed_tool_in_context": 0.9388833333333333,
+      "needed_tool_in_context_min": 0.8934666666666666,
+      "needed_tool_in_context_max": 0.9793,
+      "mean_tool_tokens_in_context": 3955.181833333333,
+      "turns": 30000,
+      "seeds": 10
     },
     {
       "budget_tokens": 4000,
       "strategy": "cache only: LRU",
-      "needed_tool_in_context": 0.41236666666666666,
-      "mean_tool_tokens_in_context": 3924.4211666666665,
-      "turns": 30000
+      "needed_tool_in_context": 0.42067666666666664,
+      "needed_tool_in_context_min": 0.4057,
+      "needed_tool_in_context_max": 0.43396666666666667,
+      "mean_tool_tokens_in_context": 3925.837606666667,
+      "turns": 30000,
+      "seeds": 10
     },
     {
       "budget_tokens": 4000,
       "strategy": "cache only: LFU",
-      "needed_tool_in_context": 0.5234666666666666,
-      "mean_tool_tokens_in_context": 3928.8412,
-      "turns": 30000
+      "needed_tool_in_context": 0.5343166666666667,
+      "needed_tool_in_context_min": 0.5148666666666667,
+      "needed_tool_in_context_max": 0.5496666666666666,
+      "mean_tool_tokens_in_context": 3926.5072266666666,
+      "turns": 30000,
+      "seeds": 10
     },
     {
       "budget_tokens": 4000,
-      "strategy": "cache only: W-TinyLFU",
-      "needed_tool_in_context": 0.47173333333333334,
-      "mean_tool_tokens_in_context": 3947.5126333333333,
-      "turns": 30000
+      "strategy": "cache only: W-TinyLFU, 1% window",
+      "needed_tool_in_context": 0.4530066666666666,
+      "needed_tool_in_context_min": 0.3825,
+      "needed_tool_in_context_max": 0.5013666666666666,
+      "mean_tool_tokens_in_context": 3937.8033733333336,
+      "turns": 30000,
+      "seeds": 10
+    },
+    {
+      "budget_tokens": 4000,
+      "strategy": "cache only: W-TinyLFU, 10% window",
+      "needed_tool_in_context": 0.4690066666666666,
+      "needed_tool_in_context_min": 0.41973333333333335,
+      "needed_tool_in_context_max": 0.5003666666666666,
+      "mean_tool_tokens_in_context": 3913.812043333334,
+      "turns": 30000,
+      "seeds": 10
     },
     {
       "budget_tokens": 4000,
       "strategy": "retrieval + LRU (half each)",
-      "needed_tool_in_context": 0.9608333333333333,
-      "mean_tool_tokens_in_context": 3899.6853333333333,
-      "turns": 30000
+      "needed_tool_in_context": 0.9528566666666665,
+      "needed_tool_in_context_min": 0.9202,
+      "needed_tool_in_context_max": 0.9638666666666666,
+      "mean_tool_tokens_in_context": 3897.8183999999997,
+      "turns": 30000,
+      "seeds": 10
     },
     {
       "budget_tokens": 4000,
       "strategy": "retrieval + W-TinyLFU (half each)",
-      "needed_tool_in_context": 0.9638,
-      "mean_tool_tokens_in_context": 3946.7712666666666,
-      "turns": 30000
+      "needed_tool_in_context": 0.9571666666666667,
+      "needed_tool_in_context_min": 0.9258666666666666,
+      "needed_tool_in_context_max": 0.9699,
+      "mean_tool_tokens_in_context": 3894.4807900000005,
+      "turns": 30000,
+      "seeds": 10
     },
     {
       "budget_tokens": 8000,
       "strategy": "retrieval only",
-      "needed_tool_in_context": 0.9690333333333333,
-      "mean_tool_tokens_in_context": 6372.297966666667,
-      "turns": 30000
+      "needed_tool_in_context": 0.9499733333333333,
+      "needed_tool_in_context_min": 0.8969333333333334,
+      "needed_tool_in_context_max": 0.9818666666666667,
+      "mean_tool_tokens_in_context": 7924.898453333332,
+      "turns": 30000,
+      "seeds": 10
     },
     {
       "budget_tokens": 8000,
       "strategy": "cache only: LRU",
-      "needed_tool_in_context": 0.5324,
-      "mean_tool_tokens_in_context": 7915.7185,
-      "turns": 30000
+      "needed_tool_in_context": 0.5399700000000001,
+      "needed_tool_in_context_min": 0.5279666666666667,
+      "needed_tool_in_context_max": 0.5520333333333334,
+      "mean_tool_tokens_in_context": 7914.6191733333335,
+      "turns": 30000,
+      "seeds": 10
     },
     {
       "budget_tokens": 8000,
       "strategy": "cache only: LFU",
-      "needed_tool_in_context": 0.6308666666666667,
-      "mean_tool_tokens_in_context": 7914.3542333333335,
-      "turns": 30000
+      "needed_tool_in_context": 0.6348633333333333,
+      "needed_tool_in_context_min": 0.6206666666666667,
+      "needed_tool_in_context_max": 0.6486666666666666,
+      "mean_tool_tokens_in_context": 7914.122203333334,
+      "turns": 30000,
+      "seeds": 10
     },
     {
       "budget_tokens": 8000,
-      "strategy": "cache only: W-TinyLFU",
-      "needed_tool_in_context": 0.5748333333333333,
-      "mean_tool_tokens_in_context": 7953.8102,
-      "turns": 30000
+      "strategy": "cache only: W-TinyLFU, 1% window",
+      "needed_tool_in_context": 0.5774466666666667,
+      "needed_tool_in_context_min": 0.5131666666666667,
+      "needed_tool_in_context_max": 0.6112666666666666,
+      "mean_tool_tokens_in_context": 7954.052920000002,
+      "turns": 30000,
+      "seeds": 10
+    },
+    {
+      "budget_tokens": 8000,
+      "strategy": "cache only: W-TinyLFU, 10% window",
+      "needed_tool_in_context": 0.58906,
+      "needed_tool_in_context_min": 0.5447333333333333,
+      "needed_tool_in_context_max": 0.6139666666666667,
+      "mean_tool_tokens_in_context": 7897.097956666666,
+      "turns": 30000,
+      "seeds": 10
     },
     {
       "budget_tokens": 8000,
       "strategy": "retrieval + LRU (half each)",
-      "needed_tool_in_context": 0.9744333333333334,
-      "mean_tool_tokens_in_context": 7889.5202,
-      "turns": 30000
+      "needed_tool_in_context": 0.9748933333333333,
+      "needed_tool_in_context_min": 0.9657,
+      "needed_tool_in_context_max": 0.9820666666666666,
+      "mean_tool_tokens_in_context": 7880.288820000001,
+      "turns": 30000,
+      "seeds": 10
     },
     {
       "budget_tokens": 8000,
       "strategy": "retrieval + W-TinyLFU (half each)",
-      "needed_tool_in_context": 0.9762666666666666,
-      "mean_tool_tokens_in_context": 7913.6121,
-      "turns": 30000
+      "needed_tool_in_context": 0.9745066666666666,
+      "needed_tool_in_context_min": 0.9490333333333333,
+      "needed_tool_in_context_max": 0.9829,
+      "mean_tool_tokens_in_context": 7868.431143333333,
+      "turns": 30000,
+      "seeds": 10
     }
   ],
+  "seeds": 10,
   "shift_every": 5000,
   "tools": 1520,
   "tools_with_queries": 728,

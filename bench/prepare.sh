@@ -5,6 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p data
 if [ ! -d data/gorilla ]; then
+  # Takes the newest BFCL, so the catalog and every number can differ from the committed ones.
   git clone -q --depth 1 --filter=blob:none --sparse https://github.com/ShishirPatil/gorilla data/gorilla
   git -C data/gorilla sparse-checkout set berkeley-function-call-leaderboard/bfcl_eval/data
 fi

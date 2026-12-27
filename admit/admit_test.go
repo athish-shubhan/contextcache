@@ -2,7 +2,6 @@ package admit
 
 import (
 	"fmt"
-	"math"
 	"math/rand/v2"
 	"testing"
 )
@@ -82,8 +81,6 @@ var hn = func() float64 {
 	return s
 }()
 
-var _ = math.Inf
-
 // Invariants every policy must keep on any access stream: usage is the sum
 // of the held items' costs and within budget, items are unique, Contains
 // agrees with Items, Access reports whether the item was held before the
@@ -100,6 +97,7 @@ func TestCacheInvariants(t *testing.T) {
 		func() Cache { return NewLRU(budget) },
 		func() Cache { return NewLFU(budget) },
 		func() Cache { return NewTinyLFU(budget, 300) },
+		func() Cache { return NewAppend(budget) },
 	}
 	for seed := uint64(1); seed <= 5; seed++ {
 		for _, m := range mk {
@@ -138,5 +136,42 @@ func TestCacheInvariants(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// The window has to hold a real tool: a new one must be listed after it is
+// used once, even when the main segment is full of tools used just as often.
+func TestTinyLFUWindowHoldsANewTool(t *testing.T) {
+	listed := func(share float64) bool {
+		c := NewTinyLFUWindow(4000, 200, share, 1)
+		for i := 0; i < 40; i++ {
+			for range 3 {
+				c.Access(fmt.Sprint(i), 107) // 107 tokens is the median tool
+			}
+		}
+		c.Access("new", 107)
+		return c.Contains("new")
+	}
+	if !listed(WindowShare) || listed(0.01) {
+		t.Fatalf("10%% window %v, 1%% window %v", listed(WindowShare), listed(0.01))
+	}
+}
+
+func TestAppendCompactsOnceAndKeepsTheMostUsed(t *testing.T) {
+	c := NewAppend(1000)
+	for i := 0; i < 10; i++ {
+		c.Access(fmt.Sprint(i), 100)
+	}
+	for range 5 {
+		c.Access("7", 100)
+		c.Access("3", 100)
+	}
+	if c.Compactions != 0 {
+		t.Fatal("compacted before the budget was full")
+	}
+	c.Access("new", 100)
+	it := c.Items()
+	if c.Compactions != 1 || c.Used() > 600 || !c.Contains("3") || !c.Contains("7") || it[len(it)-1] != "new" {
+		t.Fatalf("%d compactions, %d used, %v", c.Compactions, c.Used(), it)
 	}
 }

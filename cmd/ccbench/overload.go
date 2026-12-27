@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	"math"
 	"math/rand/v2"
 	"os"
 	"sort"
@@ -218,8 +217,6 @@ func writeJSON(path string, v any) error {
 	}
 	return os.WriteFile(path, b, 0o644)
 }
-
-var _ = math.Inf
 
 // loadEmbedder loads only the GloVe words the catalog and queries use and
 // fits SIF's principal component on the tool texts.

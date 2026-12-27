@@ -19,6 +19,10 @@ func (echo) Handle(_ context.Context, s *Session, method string, _ json.RawMessa
 }
 func (echo) Closed(*Session) {}
 
+func HTTPHandler(h Handler, auth func(string) (string, bool)) http.Handler {
+	return NewHTTPHandler(h, auth, DefaultHTTPOptions)
+}
+
 func post(t *testing.T, url, tok, sid, body string) *http.Response {
 	t.Helper()
 	req, _ := http.NewRequest("POST", url, strings.NewReader(body))
@@ -74,7 +78,7 @@ func TestHTTPAuthAndTenantIsolation(t *testing.T) {
 }
 
 func TestHTTPBadBodyAndSessionCap(t *testing.T) {
-	srv := httptest.NewServer(HTTPHandlerLimit(echo{}, nil, 1))
+	srv := httptest.NewServer(NewHTTPHandler(echo{}, nil, HTTPOptions{MaxSessions: 1}))
 	defer srv.Close()
 	if c := post(t, srv.URL, "", "", "{not json").StatusCode; c != http.StatusBadRequest {
 		t.Fatalf("bad json: %d", c)

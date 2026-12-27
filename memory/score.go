@@ -1,6 +1,9 @@
 package memory
 
-import "time"
+import (
+	"sort"
+	"time"
+)
 
 type Score struct {
 	Store   string            `json:"store"`
@@ -52,7 +55,10 @@ func sortByRecorded(ev []Event) {
 	for i, e := range ev {
 		idx[i] = kv{e.Recorded, i}
 	}
-	sortKV(idx, func(a, b kv) bool { return a.t.Before(b.t) || a.t.Equal(b.t) && a.i < b.i })
+	sort.Slice(idx, func(i, j int) bool {
+		a, b := idx[i], idx[j]
+		return a.t.Before(b.t) || a.t.Equal(b.t) && a.i < b.i
+	})
 	out := make([]Event, len(ev))
 	for i, x := range idx {
 		out[i] = ev[x.i]

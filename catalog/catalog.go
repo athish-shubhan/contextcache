@@ -116,7 +116,7 @@ func fixSchema(raw json.RawMessage) json.RawMessage {
 			for k, vv := range t {
 				// Only a string-valued "type" is a type. Under "properties" a
 				// parameter can itself be named "type"; its value is a schema
-				// and must be walked like any other (it used to be skipped).
+				// and must be walked like any other.
 				if s, ok := vv.(string); ok && k == "type" {
 					switch s {
 					case "dict":

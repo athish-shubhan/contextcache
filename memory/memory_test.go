@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
@@ -66,6 +67,24 @@ func TestBiTemporalMatchesReferenceOnGeneratedData(t *testing.T) {
 		sc, _ := Run(ds, s)
 		if sc.Overall >= 1 {
 			t.Fatalf("%s should not be perfect", s.Name())
+		}
+	}
+}
+
+// Twelve statements that differ only in the value score the same for a question
+// that names no value. The baseline must then pick the newest, not the one
+// whose number sorts first as text ("10" before "9").
+func TestSimilarityBreaksTiesByRecency(t *testing.T) {
+	for _, recency := range []bool{false, true} {
+		s := NewSimilarity(recency)
+		for i := 1; i <= 12; i++ {
+			v := fmt.Sprintf("value%d", i)
+			if err := s.Apply(Event{User: "u", Op: OpSet, Attr: "x", Value: v, Recorded: d(i), Text: "set the alert channel to " + v}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, err := s.Answer(Query{User: "u", Text: "what is the alert channel"}, d(20)); err != nil || got != "value12" {
+			t.Fatalf("recency=%v: got %q, %v; want the newest", recency, got, err)
 		}
 	}
 }

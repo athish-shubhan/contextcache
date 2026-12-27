@@ -1,9 +1,7 @@
 // Package retrieve ranks tools (or skills, or memories) for a query: BM25
 // over words, TF-IDF over character trigrams (robust to snake_case,
-// camelCase and partial words), and reciprocal-rank fusion of the two.
-//
-// There is no dense retriever here on purpose: the build environment has no
-// embedding model. The Ranker interface is where one would plug in.
+// camelCase and partial words), static word vectors (dense.go), and
+// reciprocal-rank fusion. A neural encoder would plug in as another Ranker.
 package retrieve
 
 import (
@@ -128,6 +126,11 @@ func top(sc map[int]float64, ids []string, k int) []Hit {
 	for i, s := range sc {
 		hs = append(hs, Hit{ids[i], s})
 	}
+	return cut(hs, k)
+}
+
+// cut sorts by score, then ID, and keeps the first k (k <= 0: all).
+func cut(hs []Hit, k int) []Hit {
 	sort.Slice(hs, func(i, j int) bool {
 		if hs[i].Score != hs[j].Score {
 			return hs[i].Score > hs[j].Score
@@ -241,16 +244,7 @@ func (r RRF) Rank(q string, k int) []Hit {
 	for id, s := range sc {
 		hs = append(hs, Hit{id, s})
 	}
-	sort.Slice(hs, func(i, j int) bool {
-		if hs[i].Score != hs[j].Score {
-			return hs[i].Score > hs[j].Score
-		}
-		return hs[i].ID < hs[j].ID
-	})
-	if k > 0 && len(hs) > k {
-		hs = hs[:k]
-	}
-	return hs
+	return cut(hs, k)
 }
 
 func Hybrid(docs []Doc) Ranker {

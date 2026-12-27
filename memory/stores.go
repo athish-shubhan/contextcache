@@ -1,7 +1,9 @@
 package memory
 
 import (
+	"fmt"
 	"sort"
+	"strconv"
 	"time"
 
 	"contextcache/retrieve"
@@ -191,12 +193,12 @@ func (s *Similarity) Answer(q Query, _ time.Time) (string, error) {
 	if idx == nil {
 		docs := make([]retrieve.Doc, len(ev))
 		for i, e := range ev {
-			docs[i] = retrieve.Doc{ID: itoa(i), Text: e.Text}
+			// Many statements differ only in the value, which the question does not
+			// contain, so their scores tie. Ties go to the smaller ID: make that the
+			// newest event, or the baseline loses by alphabet.
+			docs[i] = retrieve.Doc{ID: fmt.Sprintf("%08d", len(ev)-1-i), Text: e.Text}
 		}
 		if s.Embed != nil {
-			for i := range docs {
-				docs[i].ID = itoa(i)
-			}
 			idx = retrieve.NewDense(s.Embed, docs, nil)
 		} else {
 			idx = retrieve.NewBM25(docs)
@@ -213,32 +215,16 @@ func (s *Similarity) Answer(q Query, _ time.Time) (string, error) {
 	}
 	pick := hits[0]
 	if s.Recency {
-		sort.Slice(hits, func(i, j int) bool { return atoi(hits[i].ID) > atoi(hits[j].ID) })
+		sort.Slice(hits, func(i, j int) bool { return hits[i].ID < hits[j].ID })
 		pick = hits[0]
 	}
-	e := ev[atoi(pick.ID)]
+	n, err := strconv.Atoi(pick.ID)
+	if err != nil {
+		return None, err
+	}
+	e := ev[len(ev)-1-n]
 	if e.Op == OpSet || e.Op == OpCorrect {
 		return e.Value, nil
 	}
 	return None, nil
-}
-
-func itoa(i int) string {
-	if i == 0 {
-		return "0"
-	}
-	var b []byte
-	for i > 0 {
-		b = append([]byte{byte('0' + i%10)}, b...)
-		i /= 10
-	}
-	return string(b)
-}
-
-func atoi(s string) int {
-	n := 0
-	for _, c := range s {
-		n = n*10 + int(c-'0')
-	}
-	return n
 }

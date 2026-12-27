@@ -117,7 +117,7 @@ func TestStdioRoundTrip(t *testing.T) {
 	if len(tools) != 250 || tools[0].Name != "t0" || tools[249].Name != "t249" {
 		t.Fatalf("pagination: got %d tools", len(tools))
 	}
-	res, err := c.CallTool(ctx, "t7", json.RawMessage(`{"x":1}`))
+	res, err := callTool(ctx, c, "t7", `{"x":1}`)
 	if err != nil || res.IsError || len(res.Content) != 1 || res.Content[0].Text != `t7 {"x":1}` {
 		t.Fatalf("call: %+v %v", res, err)
 	}
@@ -128,6 +128,15 @@ func TestStdioRoundTrip(t *testing.T) {
 	}
 }
 
+func callTool(ctx context.Context, c *Client, name, args string) (CallToolResult, error) {
+	var r CallToolResult
+	raw, err := c.CallTool(ctx, CallToolParams{Name: name, Arguments: json.RawMessage(args)})
+	if err == nil {
+		err = json.Unmarshal(raw, &r)
+	}
+	return r, err
+}
+
 // Requests are handled concurrently and multiplexed by id.
 func TestStdioConcurrentCalls(t *testing.T) {
 	c := pipeClient(t, &fake{n: 1, pageSize: 1})
@@ -136,7 +145,7 @@ func TestStdioConcurrentCalls(t *testing.T) {
 	for i := 0; i < 50; i++ {
 		go func(i int) {
 			name := fmt.Sprint("t", i)
-			res, err := c.CallTool(ctx, name, json.RawMessage(`{}`))
+			res, err := callTool(ctx, c, name, `{}`)
 			if err == nil && res.Content[0].Text != name+" {}" {
 				err = fmt.Errorf("call %d got %q", i, res.Content[0].Text)
 			}
@@ -153,8 +162,8 @@ func TestStdioConcurrentCalls(t *testing.T) {
 func TestStdioNotificationReachesClient(t *testing.T) {
 	c := pipeClient(t, &fake{n: 1, pageSize: 1})
 	got := make(chan string, 1)
-	c.OnNote = func(m Message) { got <- m.Method }
-	if _, err := c.CallTool(context.Background(), "notify", nil); err != nil {
+	c.OnNotification(func(m Message) { got <- m.Method })
+	if _, err := c.CallTool(context.Background(), CallToolParams{Name: "notify"}); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -211,7 +220,7 @@ func TestCallHonoursContext(t *testing.T) {
 	t.Cleanup(func() { close(f.hang) }) // runs before the pipe cleanup
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	if _, err := c.CallTool(ctx, "hang", nil); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := c.CallTool(ctx, CallToolParams{Name: "hang"}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("got %v", err)
 	}
 }

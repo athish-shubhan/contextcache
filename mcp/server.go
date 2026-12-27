@@ -9,14 +9,15 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 )
 
 // Session is one connected client. Notify sends a server-to-client
-// notification when the transport can carry one (stdio can; the HTTP JSON
-// response mode cannot, so there it is a no-op and clients re-list).
+// notification. It is nil where the transport cannot carry one (the HTTP JSON
+// response mode), and clients re-list there.
 type Session struct {
 	ID     string
 	Tenant string
@@ -24,6 +25,45 @@ type Session struct {
 	State  any
 
 	lastUsed time.Time // HTTP only: for idle expiry
+
+	mu      sync.Mutex
+	running map[string]context.CancelFunc // requests in flight, by id
+}
+
+// begin makes request id cancellable. The returned function ends it and
+// reports whether the client had cancelled it.
+func (s *Session) begin(ctx context.Context, id json.RawMessage) (context.Context, func() bool) {
+	ctx, cancel := context.WithCancel(ctx)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running == nil {
+		s.running = map[string]context.CancelFunc{}
+	}
+	s.running[string(id)] = cancel
+	return ctx, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		_, live := s.running[string(id)]
+		delete(s.running, string(id))
+		cancel()
+		return !live
+	}
+}
+
+// notified acts on a client's notification; only cancellation needs it.
+func (s *Session) notified(m Message) {
+	var p struct {
+		RequestID json.RawMessage `json:"requestId"`
+	}
+	if m.Method != "notifications/cancelled" || json.Unmarshal(m.Params, &p) != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cancel := s.running[string(p.RequestID)]; cancel != nil {
+		delete(s.running, string(p.RequestID))
+		cancel()
+	}
 }
 
 type Handler interface {
@@ -81,13 +121,23 @@ func ServeStdio(ctx context.Context, r io.Reader, w io.Writer, h Handler, sessio
 			continue
 		}
 		if !m.IsRequest() {
-			continue // notifications (initialized, cancelled) and stray responses
+			s.notified(m)
+			continue
 		}
+		if m.Method == "initialize" {
+			// before the next line is read: later requests see the session set up
+			res, e := h.Handle(ctx, s, m.Method, m.Params)
+			write(respond(m.ID, res, e))
+			continue
+		}
+		rctx, end := s.begin(ctx, m.ID)
 		wg.Add(1)
 		go func(m Message) {
 			defer wg.Done()
-			res, e := h.Handle(ctx, s, m.Method, m.Params)
-			write(respond(m.ID, res, e))
+			res, e := h.Handle(rctx, s, m.Method, m.Params)
+			if !end() { // a cancelled request gets no response
+				write(respond(m.ID, res, e))
+			}
 		}(m)
 	}
 	wg.Wait()
@@ -98,23 +148,16 @@ func ServeStdio(ctx context.Context, r io.Reader, w io.Writer, h Handler, sessio
 // obliged to DELETE their session, so without a bound every initialize
 // would stay in memory for the life of the process.
 type HTTPOptions struct {
-	IdleTimeout time.Duration // a session unused this long is closed (0 = never)
-	MaxSessions int           // initialize beyond this many live sessions gets 503 (0 = no limit)
-	now         func() time.Time
+	IdleTimeout  time.Duration // a session unused this long is closed (0 = never)
+	MaxSessions  int           // initialize beyond this many live sessions gets 503 (0 = no limit)
+	MaxPerTenant int           // the same for one tenant, so one cannot use up everyone's (0 = no limit)
+	Origins      []string      // browser origins allowed besides none; a request with another Origin gets 403
+	now          func() time.Time
 }
 
 // DefaultHTTPOptions closes sessions after 30 idle minutes and keeps at most
-// 10,000.
-var DefaultHTTPOptions = HTTPOptions{IdleTimeout: 30 * time.Minute, MaxSessions: MaxSessions}
-
-// HTTPHandler serves Streamable HTTP in JSON response mode: each POST
-// carries one JSON-RPC message and gets one JSON response. Sessions are
-// identified by the Mcp-Session-Id header issued at initialize. auth maps a
-// bearer token to a tenant; nil means no authentication. Sessions are
-// bounded by DefaultHTTPOptions.
-func HTTPHandler(h Handler, auth func(token string) (string, bool)) http.Handler {
-	return NewHTTPHandler(h, auth, DefaultHTTPOptions)
-}
+// 10,000, of which one tenant can hold 1,000.
+var DefaultHTTPOptions = HTTPOptions{IdleTimeout: 30 * time.Minute, MaxSessions: MaxSessions, MaxPerTenant: MaxSessions / 10}
 
 // MaxSessions is the default cap on concurrent HTTP sessions.
 const MaxSessions = 10000
@@ -122,15 +165,10 @@ const MaxSessions = 10000
 // maxBody bounds a single JSON-RPC request over HTTP.
 const maxBody = 16 << 20
 
-// HTTPHandlerLimit is HTTPHandler with an explicit cap on live sessions
-// (idle expiry stays at the default); initialize beyond the cap gets 503.
-func HTTPHandlerLimit(h Handler, auth func(token string) (string, bool), maxSessions int) http.Handler {
-	o := DefaultHTTPOptions
-	o.MaxSessions = maxSessions
-	return NewHTTPHandler(h, auth, o)
-}
-
-// NewHTTPHandler is HTTPHandler with explicit session bounds.
+// NewHTTPHandler serves Streamable HTTP in JSON response mode: each POST
+// carries one JSON-RPC message and gets one JSON response. Sessions are
+// identified by the Mcp-Session-Id header issued at initialize. auth maps a
+// bearer token to a tenant; nil means no authentication.
 func NewHTTPHandler(h Handler, auth func(token string) (string, bool), o HTTPOptions) http.Handler {
 	if o.now == nil {
 		o.now = time.Now
@@ -155,6 +193,16 @@ func NewHTTPHandler(h Handler, auth func(token string) (string, bool), o HTTPOpt
 		return gone
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A page in the user's browser can reach a gateway on localhost by
+		// rebinding its own domain name. It cannot hide its Origin.
+		if origin := r.Header.Get("Origin"); origin != "" && !slices.Contains(o.Origins, origin) {
+			http.Error(w, "origin not allowed", http.StatusForbidden)
+			return
+		}
+		if v := r.Header.Get("MCP-Protocol-Version"); v != "" && !slices.Contains(Versions, v) {
+			http.Error(w, "unsupported MCP-Protocol-Version", http.StatusBadRequest)
+			return
+		}
 		now := o.now()
 		mu.Lock()
 		gone := expire(now)
@@ -220,9 +268,18 @@ func NewHTTPHandler(h Handler, auth func(token string) (string, bool), o HTTPOpt
 				http.Error(w, "session id: "+err.Error(), http.StatusInternalServerError)
 				return
 			}
-			s = &Session{ID: hex.EncodeToString(b), Tenant: tenant, Notify: func(string, any) {}, lastUsed: now}
+			s = &Session{ID: hex.EncodeToString(b), Tenant: tenant, lastUsed: now}
 			mu.Lock()
 			full := o.MaxSessions > 0 && len(sessions) >= o.MaxSessions
+			if auth != nil && o.MaxPerTenant > 0 {
+				n := 0
+				for _, x := range sessions {
+					if x.Tenant == tenant {
+						n++
+					}
+				}
+				full = full || n >= o.MaxPerTenant
+			}
 			if !full {
 				sessions[s.ID] = s
 			}
@@ -249,10 +306,13 @@ func NewHTTPHandler(h Handler, auth func(token string) (string, bool), o HTTPOpt
 		}
 		w.Header().Set("Mcp-Session-Id", s.ID)
 		if !m.IsRequest() {
+			s.notified(m)
 			w.WriteHeader(http.StatusAccepted)
 			return
 		}
-		res, e := h.Handle(r.Context(), s, m.Method, m.Params)
+		ctx, end := s.begin(r.Context(), m.ID)
+		defer end()
+		res, e := h.Handle(ctx, s, m.Method, m.Params)
 		writeJSON(w, http.StatusOK, respond(m.ID, res, e))
 	})
 }

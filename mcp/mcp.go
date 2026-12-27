@@ -10,8 +10,9 @@ import (
 )
 
 // Versions this implementation speaks, newest first. The server answers
-// with the client's version when it is one of these.
-var Versions = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
+// with the client's version when it is one of these. 2025-03-26 is left out
+// because it requires JSON-RPC batches.
+var Versions = []string{"2025-11-25", "2025-06-18", "2024-11-05"}
 
 type Message struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -22,8 +23,7 @@ type Message struct {
 	Error   *Error          `json:"error,omitempty"`
 }
 
-func (m *Message) IsRequest() bool      { return m.Method != "" && len(m.ID) > 0 }
-func (m *Message) IsNotification() bool { return m.Method != "" && len(m.ID) == 0 }
+func (m *Message) IsRequest() bool { return m.Method != "" && len(m.ID) > 0 }
 
 type Error struct {
 	Code    int    `json:"code"`
@@ -34,7 +34,6 @@ func (e *Error) Error() string { return e.Message }
 
 const (
 	ParseError     = -32700
-	InvalidRequest = -32600
 	MethodNotFound = -32601
 	InvalidParams  = -32602
 	InternalError  = -32603
@@ -63,6 +62,11 @@ type Tool struct {
 	Title       string          `json:"title,omitempty"`
 	Description string          `json:"description,omitempty"`
 	InputSchema json.RawMessage `json:"inputSchema"`
+	// Not read here, only passed on to the client.
+	OutputSchema json.RawMessage `json:"outputSchema,omitempty"`
+	Annotations  json.RawMessage `json:"annotations,omitempty"`
+	Icons        json.RawMessage `json:"icons,omitempty"`
+	Meta         json.RawMessage `json:"_meta,omitempty"`
 }
 
 type ListToolsParams struct {
@@ -77,6 +81,7 @@ type ListToolsResult struct {
 type CallToolParams struct {
 	Name      string          `json:"name"`
 	Arguments json.RawMessage `json:"arguments,omitempty"`
+	Meta      json.RawMessage `json:"_meta,omitempty"`
 }
 
 type Content struct {

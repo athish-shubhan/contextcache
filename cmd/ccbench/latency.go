@@ -8,7 +8,6 @@ import (
 	"log"
 	"math"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -103,7 +102,7 @@ func latency(args []string) error {
 		return err
 	}
 	callDirect := func(i int) error {
-		_, err := direct.CallTool(ctx, dts[i%len(dts)].Name, json.RawMessage(`{"x":1}`))
+		_, err := direct.CallTool(ctx, mcp.CallToolParams{Name: dts[i%len(dts)].Name, Arguments: json.RawMessage(`{"x":1}`)})
 		return err
 	}
 	// gateway in "all" mode: same calls, namespaced
@@ -119,7 +118,7 @@ func latency(args []string) error {
 		return err
 	}
 	callGw := func(i int) error {
-		_, err := gwAll.CallTool(ctx, "farm0__"+dts[i%len(dts)].Name, json.RawMessage(`{"x":1}`))
+		_, err := gwAll.CallTool(ctx, mcp.CallToolParams{Name: "farm0__" + dts[i%len(dts)].Name, Arguments: json.RawMessage(`{"x":1}`)})
 		return err
 	}
 	for _, conc := range []int{1, 8} {
@@ -159,7 +158,7 @@ func latency(args []string) error {
 		}
 	}
 	search := func(i int) error {
-		_, err := gw.CallTool(ctx, "search_tools", mustJSON(map[string]any{"query": qs[i%len(qs)].Text, "k": 5}))
+		_, err := gw.CallTool(ctx, mcp.CallToolParams{Name: "search_tools", Arguments: mustJSON(map[string]any{"query": qs[i%len(qs)].Text, "k": 5})})
 		return err
 	}
 	lat, err := timeCalls(nil, *n, 1, search)
@@ -168,7 +167,7 @@ func latency(args []string) error {
 	}
 	rows = append(rows, latRow{Path: "gateway (meta mode)", Op: "search_tools over all tools", Conc: 1, N: len(lat), P50us: pctl(lat, 50), P99us: pctl(lat, 99), Tools: c.ToolsLen()})
 	load := func(i int) error {
-		_, err := gw.CallTool(ctx, "load_tool", mustJSON(map[string]any{"name": "farm0__" + dts[i%len(dts)].Name}))
+		_, err := gw.CallTool(ctx, mcp.CallToolParams{Name: "load_tool", Arguments: mustJSON(map[string]any{"name": "farm0__" + dts[i%len(dts)].Name})})
 		return err
 	}
 	lat, err = timeCalls(nil, *n, 1, load)
@@ -186,5 +185,3 @@ func mustJSON(v any) json.RawMessage {
 	b, _ := json.Marshal(v)
 	return b
 }
-
-var _ = strings.TrimSpace

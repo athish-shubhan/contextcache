@@ -39,7 +39,7 @@ func (f *farm) Handle(ctx context.Context, s *mcp.Session, method string, params
 		start := 0
 		if p.Cursor != "" {
 			var err error
-			// an out-of-range cursor used to panic on the slice below
+			// a client chooses the cursor, so it can be out of range
 			if start, err = strconv.Atoi(p.Cursor); err != nil || start < 0 || start > len(f.tools) {
 				return nil, &mcp.Error{Code: mcp.InvalidParams, Message: "invalid cursor"}
 			}

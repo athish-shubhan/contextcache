@@ -63,14 +63,14 @@ def payload(r):
 
 
 async def meta_stdio():
-    p = StdioServerParameters(command="bin/ccgw", args=["-farms", "4", "-catalog", CAT, "-mode", "meta", "-budget", "4000"])
+    p = StdioServerParameters(command="bin/ccgw", args=["-farms", "4", "-catalog", CAT, "-mode", "meta", "-listing", "append", "-budget", "4000"])
     async with stdio_client(p) as (r, w):
         async with ClientSession(r, w) as s:
             init = await s.initialize()
             info, ver = g(init, "serverInfo", "server_info"), g(init, "protocolVersion", "protocol_version")
             tools_cap = g(init.capabilities, "tools")
             check("stdio initialize: server name", info.name == "contextcache-gateway", info)
-            check("stdio initialize: protocol version negotiated", ver in ("2025-11-25", "2025-06-18", "2025-03-26"), ver)
+            check("stdio initialize: protocol version negotiated", ver in ("2025-11-25", "2025-06-18"), ver)
             check("stdio initialize: tools.listChanged", tools_cap and g(tools_cap, "listChanged", "list_changed"), init.capabilities)
             tools = await list_all(s)
             check("meta mode lists 3 meta-tools", sorted(t.name for t in tools) == ["call_tool", "load_tool", "search_tools"], [t.name for t in tools])
@@ -88,7 +88,7 @@ async def meta_stdio():
             r = await s.call_tool(name, {"amount": 1})
             check("loaded tool callable by its own name", not is_error(r), r.content[0].text)
             r = await s.call_tool("call_tool", {"name": "nope__nothing", "arguments": {}})
-            check("unknown tool is a tool error, not a protocol error", is_error(r), r.content[0].text)
+            check("unknown tool through call_tool is a tool error", is_error(r), r.content[0].text)
 
 
 async def all_stdio():

@@ -1,77 +1,46 @@
 # ContextCache
 
-Deciding which tools, Skills and memories enter an agent's context. Two parts:
+An MCP gateway in Go that puts many MCP servers behind three tools, and a measurement of what that does to the bill.
+The protocol is written from the spec, without an SDK.
 
-- an **MCP gateway in Go** (protocol written from the spec, no SDK) that aggregates many MCP servers and, instead of listing every tool, exposes `search_tools`, `load_tool` and `call_tool` plus a per-session set of loaded tools kept under a token budget by a W-TinyLFU admission cache, with per-tenant authorisation and per-call tracing;
-- **MemRevise**, a benchmark for agent memory under revisions, corrections and deletions, with a bi-temporal store (Postgres and in-memory) and six baselines.
+**I built it around the wrong idea, and then measured it.** The first version kept the tools a session had loaded in `tools/list`,
+under a token budget, with a W-TinyLFU cache (hence the name). But the provider caches a prompt by prefix, and the tool list comes first ([Anthropic](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), read 25 December 2026):
+for a client that puts the MCP list in the request's `tools` array, every change to it makes the whole conversation new again.
 
-## Results (measured once on one 2-vCPU VM, no repeated runs or confidence intervals; no model was called anywhere)
+**Under the assumptions below, never listing loaded tools (`fixed`, now the default) bills 1.48 to 3.02 times fewer input tokens than the policies that list them,** as a mean over 10 seeds, at a cache-read price of 0.10 and with a cache that never expires. If every turn starts after expiry the lead is 1.13 to 1.56 times.
 
-Full tables: [`results/SUMMARY.md`](results/SUMMARY.md). Design: [`docs/DESIGN.md`](docs/DESIGN.md).
+![input tokens billed per turn against the share of turns that start after the cache expired](results/promptcache.png)
 
-**Tool overload** (Berkeley Function Calling Leaderboard: 1,520 tools, 1,911 queries with one correct tool; the correct tool plus N-1 random distractors). Right tool in the top 5, by ranker:
+| what `tools/list` returns | focused session | broad session |
+|---|---|---|
+| **three meta-tools, always** | **5,403** | **7,597** |
+| + loaded tools, first version's cache, 1,000-token budget | 7,983 | 11,520 |
+| + loaded tools, first version's cache, 4,000 | 11,308 | 21,710 |
+| + loaded tools, append-only, 4,000 | 11,142 | 22,187 |
+| all 1,520 tools, never changing | 42,067 | 42,068 |
 
-| tools available | BM25 | trigram | hybrid (BM25 + trigram) | dense (GloVe SIF) | hybrid + dense | prompt tokens, all tools listed | tokens, meta-tools + search result |
-|---|---|---|---|---|---|---|---|
-| 100 | 94.1% | 94.2% | 95.2% | 91.3% | 95.7% | 12,353 | 309 |
-| 500 | 88.4% | 87.1% | 89.8% | 79.2% | 90.4% | 61,688 | 307 |
-| 1,520 (whole catalog) | 79.7% | 77.9% | **80.7%** | 65.3% | 81.2% | 187,421 | **305** |
+Assumed: a 2,000-token system prompt; per tool result 300 tokens, per answer 150, per tool call written by the model 60. Input tokens (cl100k) billed per user turn at the full input price; a cache write counts 1.25, a read 0.10. Mean of 10 seeds x 20 sessions x 50 turns. A simulation: an ideal agent against the real gateway, no model. `go run ./cmd/ccbench promptcache`, under 2 minutes; all rows in [`results/SUMMARY.md`](results/SUMMARY.md).
 
-![overload](results/overload.png)
+The lead depends on the read price, so treat it as a parameter:
 
-- Listing all 1,520 tools costs 187k tokens per turn, more than most context windows. Searching costs about 305 tokens (meta-tool definitions plus five names and one-line descriptions) and loading the chosen schema about 120 more: **99.8% fewer tool tokens per turn**. The hybrid ranker puts the right tool first for 85.3% of queries at 100 tools and 57.1% at 1,520 (87.2% in its top 10).
-- **Dense retrieval was worse than BM25, not better.** With static word vectors (100-d GloVe, SIF weighting, first principal component removed), recall@5 at 1,520 tools is 65.3% against 79.7% for BM25, and the gap widens with N (3 points at 100 tools, 14 at 1,520). Fused with BM25 and trigrams it is about even with the plain hybrid: 81.2% vs 80.7% recall@5, 89.0% vs 87.2% recall@10, and worse at top 1 (54.4% vs 57.1%). BFCL queries usually share exact terms with the right tool's name and description, which BM25 rewards and an averaged word vector blurs. A static embedding is not a modern sentence encoder, so this says nothing about dense retrieval with one.
-- **pgvector**: the same vectors in Postgres 16 with pgvector 0.6 and an HNSW index (m = 16, ef_construction = 64, built in 0.38 s): the approximate top 10 shares 99.2% of its entries with exact cosine search, recall@5 65.0% (exact 65.3%), query p50 0.61 ms / p99 1.80 ms. At 1,520 vectors an in-process brute-force scan is faster (0.48 ms p50); the index matters at catalog sizes this benchmark does not have.
+| cache read, x input price | `fixed` against every policy that lists loaded tools, both sessions |
+|---|---|
+| 0.10 | 1.48 to 3.02 times |
+| 0.05 | 1.83 to 4.66 times |
+| 0.025 | 2.33 to 7.07 times |
 
-**Skill triggering** (each tool plays an Agent Skill; BFCL irrelevance queries should trigger nothing; threshold tuned at 100 skills and held fixed): precision/recall 89/84% at 10 skills, 76/66% at 100, 52/52% at 500 and 38/44% at 1,520, with false triggers on irrelevant requests rising from 14% to 68%, while the always-loaded tier-1 descriptions grow to 34.5k tokens. Description-based triggering does not scale past a few hundred skills without something better than lexical matching.
+(The 3.02 is a variant not in the first table: W-TinyLFU with a 10% window.) As read on 25 December 2026 on [Anthropic's prompt caching page](https://platform.claude.com/docs/en/build-with-claude/prompt-caching): a 5-minute write costs 1.25 times the input price (1-hour: 2), a read 0.1, or 0.05 or 0.025 on some newer models. Check the current price list.
 
-**Session cache** (30,000 turns, Zipf tool popularity with trend shifts, real BFCL queries): with a 1,000-token tool budget, retrieval alone put the needed tool in context 92.6% of the time against 18% (LRU), 30% (LFU) and 30% (W-TinyLFU) for a cache alone. Retrieval does almost all the work. Giving half the budget to a cache helps only at the largest budget (97.6% vs 96.9% at 8,000 tokens) and costs hits at tight ones (89.2% vs 92.6% at 1,000). Within that split W-TinyLFU beats LRU (89.2% vs 85.7% at 1,000); as a cache on its own, plain LFU beats W-TinyLFU at every budget.
+- If every request misses the cache there is no real difference: what is left is each loaded schema sent twice (in the `load_tool` reply and in the list).
+- **My fix did not work either.** Append-only at 4,000 tokens is 1% cheaper than the first version in focused sessions and 2% dearer in broad ones: an append still makes the system prompt and conversation new.
+- At a read price of 0.025, listing all tools (11,014, broad) beats both loaded-tool policies at 4,000 (17,104 and 17,627). The default still wins (2,603).
+- A gateway helps with several providers, tenants that may see different servers, and one trace of every upstream call and refusal.
 
-**Gateway overhead** (stdio, 10 upstream servers): +0.22 ms p50 / +0.40 ms p99 per `tools/call` for one caller, +0.42 / +1.23 ms with 8 concurrent callers; `search_tools` over 1,520 tools p50 3.0 ms, p99 11.7 ms.
+## Run
 
-**Conformance**: the official MCP Python SDK 2.3.0 as the client passes 16 of 16 checks over stdio (meta and all modes, pagination over 1,520 tools, list-changed capability) and Streamable HTTP (two tenants isolated by bearer token, bad token rejected).
-
-**MemRevise** (20 users x 3,000 events over a year; 2,000 queries; about 86k tokens of history per user):
-
-| store | overall | current | deleted | as of a past date | as recorded at a past date |
-|---|---|---|---|---|---|
-| **bi-temporal (Postgres and in-memory)** | **100%** | 100% | 100% | 100% | 100% |
-| timestamped log (record time used as valid time) | 86.0% | 100% | 100% | 65.8% | 100% |
-| key-value, latest value only | 49.5% | 100% | 100% | 24.1% | 22.9% |
-| dense similarity (GloVe SIF), most recent of top 5 | 22.4% | 20.6% | 19.3% | 26.0% | 19.0% |
-| dense similarity (GloVe SIF), top 1 | 19.8% | 17.2% | 19.3% | 23.8% | 16.4% |
-| BM25 similarity, top 1 (vector-memory style, no temporal fields) | 18.1% | 1.3% | 96.4% | 24.3% | 15.0% |
-| BM25 similarity, most recent of top 5 | 17.7% | 7.4% | 83.1% | 18.7% | 17.4% |
-
-Dense vectors find the fact more often than BM25 (17-21% of current values vs 1-7%) and then bring deleted facts back: after a delete, the old statement of the value is still the nearest neighbour, so only 19% of deleted-fact queries come back empty. BM25's high score on deleted facts mostly reflects how rarely it retrieves a fact at all. Neither similarity memory can answer time-scoped questions.
-
-Postgres store: write p50 1.27 ms / p99 2.73 ms (one transaction per fact change, 26,904 writes), read p50 0.34 ms / p99 0.66 ms.
-
-## A data problem the benchmark caught
-
-The first catalog had 2,681 tools, but BFCL repeats many APIs across questions with small wording or schema changes (47 variants of `get_current_weather`): 1,566 tools shared a name with another, and 72% of queries had same-name twins. Retrieving the "wrong" `get_current_weather` counted as a miss, which no real deployment would have. The catalog now keeps one tool per name (first definition), and every number above uses it.
-
-## What is here
+Needs Go 1.26+. No model, key or database.
 
 ```
-mcp/        MCP from the spec: JSON-RPC 2.0, initialize/version negotiation, tools/list with cursors, tools/call,
-            list_changed, stdio and Streamable HTTP (JSON mode, sessions, bearer-token tenants); client for upstreams
-gateway/    aggregation, namespacing, meta-tools, per-session W-TinyLFU loaded set, tenant filtering, tracing
-retrieve/   BM25, character-trigram TF-IDF, dense (GloVe + SIF), reciprocal rank fusion, pgvector store
-admit/      token-budgeted LRU, LFU and W-TinyLFU (count-min sketch, doorkeeper, window, aging)
-catalog/    BFCL loader (tools, queries, irrelevance queries), JSON Schema fix-ups
-tokens/     cl100k token counting (offline tiktoken)
-memory/     MemRevise generator, independent reference replay, bi-temporal store (memory + Postgres), baselines, scorer
-cmd/        ccgw (gateway), toolfarm (upstream MCP server), ccbench (overload, pgvector, skills, cache, latency), memrevise
-bench/      prepare.sh (fetch BFCL), run_all.sh, conformance.py (official SDK), plot.py
-```
-
-## Quick start
-
-Needs Go 1.24+. Runs from a clean clone with the committed `data/catalog.json` (no BFCL download, no Postgres, no model):
-
-```
-git clone https://github.com/athish-shubhan/contextcache && cd contextcache
 go test ./...
 go build -o bin/toolfarm ./cmd/toolfarm && go build -o bin/ccgw ./cmd/ccgw
 printf '%s\n' \
@@ -80,27 +49,19 @@ printf '%s\n' \
   | bin/ccgw -farms 2 -mode meta
 ```
 
-The gateway starts two toolfarm upstreams serving the 1,520-tool catalog, answers `initialize`, and returns the top 3 tools for the query. For Streamable HTTP with two tenants: `bin/ccgw -farms 2 -http 127.0.0.1:8090 -tenants 'tokA=acme:farm0;tokB=beta:farm1'`. Each upstream `tools/call` is limited by `-call-timeout` (default 60s; a hung upstream becomes a tool error instead of blocking the caller).
+Over HTTP with two tenants: `bin/ccgw -farms 2 -http 127.0.0.1:8090 -tenants 'tokA=acme:farm0;tokB=beta:farm1'`. Without `-tenants` there is no authentication, so keep it on localhost.
+Everything else: `bench/run_all.sh` (about 16 minutes; Postgres with pgvector, a GloVe download and `pip install mcp==2.3.0 matplotlib`).
 
-CI (`.github/workflows/ci.yml`) runs gofmt, `go mod tidy -diff`, `go vet`, `go test -race` (with a pgvector Postgres 16 service, so the Postgres store tests run), the stdio smoke test above and golangci-lint on every pull request.
+## Limits
 
-## Reproduce
+- **No model has used this gateway.** The simulated agent always picks the right tool from the top 5; in 13% of turns it is not there and the turn ends. A real agent would search again and pay more.
+- The cost model prices input only. Expiry is a share of turns, not a clock. Breakpoints and the minimum cacheable prompt are ignored (the page above: 512 to 4,096 tokens by model; the opening prompt here is 2,169).
+- Editing `tools` is not the only way to add a tool: the same page describes a beta (`inline-tools-2026-09-15`) that adds one in an appended message without editing the array. A client that does this may avoid the loss; not measured.
+- `fixed` calls tools through `call_tool`, so the model API does not check arguments against the tool's own schema.
+- No progress, resources or prompts: a `resource_link` passes through, but the client cannot read it here.
+- An upstream that fails or hangs at start (`-start-timeout`, 30 s) is left out; one that exits later keeps failing its calls. **Neither is retried.** A reply line over 64 MB ends that upstream.
+- MCP versions 2024-11-05, 2025-06-18 and 2025-11-25 (2025-03-26 needs JSON-RPC batches). The current version, [2026-07-28](https://modelcontextprotocol.io/specification/versioning) (read 25 December 2026), drops `initialize` and sessions and is **not supported**. Its `tools/list` no longer varies per connection, which `fixed` fits and `append` and `evict` do not.
+- HTTP is JSON-response mode only, so no `list_changed` there. Static bearer tokens, sessions in memory.
+- The official MCP Python SDK 2.3.0 passed 16 of 16 checks against the **first version**; not rerun since. Gateway timings in the summary are from that version too.
 
-```
-bench/prepare.sh        # once: sparse checkout of BFCL data, builds data/catalog.json
-pip install mcp         # for the conformance check
-bench/run_all.sh        # about 16 minutes; needs Postgres with pgvector (DSN in the script); fetches
-                        # GloVe 100-d (glove-wiki-gigaword-100 release of RaRe-Technologies/gensim-data)
-go test -race ./...
-```
-
-The MemRevise dataset is regenerated deterministically (`data/memrevise/events.jsonl`, `queries.jsonl`, seed 2026).
-
-## What is not here
-
-- **LLM tool-selection accuracy**: needs a model; none was available in the build environment. Recall@k is an upper bound on selection accuracy for an agent that sees only the top k. RAG-MCP's 13.62% vs 43.13% is their measurement, not reproduced here.
-- **A neural embedding model**: none could be downloaded. Dense retrieval uses static GloVe vectors with SIF weighting (a 2017 baseline), behind the same `Ranker` interface and pgvector store a modern encoder would use. "Dense lost to BM25" is a result about static word vectors only.
-- **CloudWeGo Eino**: the gateway is plain Go with its own MCP implementation; it is not built on Eino and nothing was contributed to Eino or eino-ext.
-- **Skills**: triggering is measured with tools playing skills (name + description as tier 1), not with a corpus of real SKILL.md files, and the trigger is a retrieval threshold, not a model's decision.
-- **Protocol**: the gateway speaks MCP up to 2025-11-25 and negotiates that version with SDK 2.3.0 (whose newest is 2026-07-28); the gateway has no authentication beyond static bearer tokens and keeps sessions in memory (capped at 10,000, closed after 30 idle minutes); Streamable HTTP is served in JSON-response mode only (no SSE stream, so list_changed is delivered over stdio only).
-- MemRevise stores receive structured events; extraction from free text and reading answers out of retrieved memories (where LLMs make mistakes) are deliberately outside the benchmark.
+Also in the repo: retrieval, skill-trigger and cache benchmarks, and **MemRevise**, a benchmark for agent memory under corrections and deletions ([summary](results/SUMMARY.md), [design](docs/DESIGN.md)).

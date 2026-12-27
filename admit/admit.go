@@ -8,7 +8,6 @@ package admit
 
 import (
 	"container/list"
-	"hash/maphash"
 )
 
 type Cache interface {
@@ -142,13 +141,26 @@ func (c *LFU) Access(id string, cost int) bool {
 type sketch struct {
 	rows   [4][]uint8
 	mask   uint64
-	seeds  [4]maphash.Seed
+	seeds  [4]uint64
 	door   map[uint64]bool
 	adds   int
 	sample int
 }
 
-func newSketch(width, sample int) *sketch {
+// hash is FNV-1a with a seed and a final mix. Seeded by the caller, so a run
+// can be repeated; the ids are tool names from the catalog, not attacker input
+// that could be chosen to collide.
+func hash(seed uint64, s string) uint64 {
+	h := uint64(14695981039346656037) ^ seed
+	for i := 0; i < len(s); i++ {
+		h = (h ^ uint64(s[i])) * 1099511628211
+	}
+	h ^= h >> 32
+	h *= 0xd6e8feb86659fd93
+	return h ^ h>>32
+}
+
+func newSketch(width, sample int, seed uint64) *sketch {
 	w := 1
 	for w < width {
 		w <<= 1
@@ -156,18 +168,18 @@ func newSketch(width, sample int) *sketch {
 	s := &sketch{mask: uint64(w - 1), door: map[uint64]bool{}, sample: sample}
 	for i := range s.rows {
 		s.rows[i] = make([]uint8, w)
-		s.seeds[i] = maphash.MakeSeed()
+		s.seeds[i] = (seed + uint64(i) + 1) * 0x9e3779b97f4a7c15
 	}
 	return s
 }
 
 func (s *sketch) add(id string) {
-	h := maphash.String(s.seeds[0], id)
+	h := hash(s.seeds[0], id)
 	if !s.door[h] {
 		s.door[h] = true // first sighting only sets the doorkeeper
 	} else {
 		for i := range s.rows {
-			j := maphash.String(s.seeds[i], id) & s.mask
+			j := hash(s.seeds[i], id) & s.mask
 			if s.rows[i][j] < 15 {
 				s.rows[i][j]++
 			}
@@ -187,28 +199,37 @@ func (s *sketch) add(id string) {
 func (s *sketch) estimate(id string) int {
 	m := 255
 	for i := range s.rows {
-		m = min(m, int(s.rows[i][maphash.String(s.seeds[i], id)&s.mask]))
+		m = min(m, int(s.rows[i][hash(s.seeds[i], id)&s.mask]))
 	}
-	if s.door[maphash.String(s.seeds[0], id)] {
+	if s.door[hash(s.seeds[0], id)] {
 		m++
 	}
 	return m
 }
 
-// TinyLFU: a small LRU window (1% of the budget, at least one item) in
-// front of a main LRU segment; an item leaving the window enters the main
+// TinyLFU: a small LRU window (WindowShare of the budget) in front of a main
+// LRU segment; an item leaving the window enters the main
 // segment only if the sketch says it is used more often than the items it
 // would evict.
 type TinyLFU struct {
 	budget    int
 	win, main *LRU
 	sk        *sketch
-	Rejected  int
 }
 
+// WindowShare is the part of the budget the recency window gets. Caffeine's
+// 1% assumes thousands of items. A tool costs about 100 tokens, so 1% of a
+// 4,000-token budget is 40 tokens, which holds 2 of the 1,520 catalog tools.
+const WindowShare = 0.10
+
 func NewTinyLFU(budget, maxItems int) *TinyLFU {
-	wb := max(budget/100, 1)
-	return &TinyLFU{budget: budget, win: NewLRU(wb), main: NewLRU(budget - wb), sk: newSketch(16*maxItems, 10*maxItems)}
+	return NewTinyLFUWindow(budget, maxItems, WindowShare, 1)
+}
+
+// NewTinyLFUWindow sets the window's share of the budget and the hash seed.
+func NewTinyLFUWindow(budget, maxItems int, share float64, seed uint64) *TinyLFU {
+	wb := max(int(float64(budget)*share), 1)
+	return &TinyLFU{budget: budget, win: NewLRU(wb), main: NewLRU(budget - wb), sk: newSketch(16*maxItems, 10*maxItems, seed)}
 }
 
 func (c *TinyLFU) Name() string            { return "w-tinylfu" }
@@ -268,14 +289,12 @@ func (c *TinyLFU) admit(cand *entry) {
 	for e := m.ll.Back(); e != nil && freed < need; e = e.Prev() {
 		v := e.Value.(*entry)
 		if c.sk.estimate(v.id) >= f {
-			c.Rejected++
 			return
 		}
 		victims = append(victims, e)
 		freed += v.cost
 	}
 	if freed < need {
-		c.Rejected++
 		return
 	}
 	for _, e := range victims {

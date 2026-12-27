@@ -33,6 +33,8 @@ CREATE TABLE memrevise_facts (
 	event_id      int         NOT NULL  -- provenance
 );
 CREATE INDEX memrevise_facts_key ON memrevise_facts (user_id, attr, recorded_at);
+-- at most one open-ended current belief per fact
+CREATE UNIQUE INDEX memrevise_facts_one_current ON memrevise_facts (user_id, attr) WHERE superseded_at IS NULL AND valid_to IS NULL;
 `
 
 func NewPGBiTemporal(ctx context.Context, db *sql.DB) (*PGBiTemporal, error) {
@@ -56,6 +58,10 @@ func (p *PGBiTemporal) Apply(e Event) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }() // no-op after Commit
+	// two writers of one fact would each supersede the row they saw and insert their own
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1 || '/' || $2, 0))`, e.User, e.Attr); err != nil {
+		return err
+	}
 	cut := e.ValidFrom
 	if e.Op == OpDelete {
 		cut = e.Recorded
